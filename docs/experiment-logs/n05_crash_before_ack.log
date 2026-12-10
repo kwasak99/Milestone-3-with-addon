@@ -1,0 +1,100 @@
+==============================================================================
+N05. Interrupt the worker after it records a delivery but before it acknowledges, then restart it
+==============================================================================
+STARTING STATE:
+student_code |  status   |   reason   
+--------------+-----------+------------
+ S10001       | CONFIRMED | 
+ S10002       | CONFIRMED | 
+ S10003       | CONFIRMED | 
+ S10004       | CONFIRMED | 
+ S10005       | CONFIRMED | 
+ S10006       | CONFIRMED | 
+ S10007       | CONFIRMED | 
+ S10008       | CONFIRMED | 
+ S10009       | REJECTED  | EVENT_FULL
+ S10010       | PENDING   | 
+(10 rows)
+id |          venue          | venue_version 
+----+-------------------------+---------------
+  2 | Student Center Room 101 |             0
+(1 row)
+venue_changes | tasks | delivery_rows 
+---------------+-------+---------------
+             0 |     0 |             0
+(1 row)
+Redis stream length venue_notifications: 0
+PREDICTION: worker dies (exit 1) after committing the first delivery and before XACK; DB shows 1 SUCCESS row, 7 PENDING tasks; Redis shows 1 message pending-unacked + 7 never delivered; after restart the unacked message is re-claimed and recognised as a duplicate (duplicate_skips=1, no new SUCCESS row) and the other 7 are delivered: 8 SUCCESS rows total.
+PROCEDURE: start notifier with CRASH_BEFORE_ACK=1 (test hook, fires once via a Redis key); POST venue change; wait for process death; inspect DB + XPENDING; restart notifier without the hook; wait; inspect.
+ACTUAL RESULT AND EVIDENCE:
+HTTP 202 -> {"change_id": "77c06be5-092d-4fb8-85e9-4ac38fa5a968", "event_id": 2, "version": 1, "previous_venue": "Student Center Room 101", "new_venue": "Student Center Room 204", "recipient_count": 8, "published_to_queue": 8, "unpublished_recoverable": 0, "duplicate": false, "message": "Venue change recorded. Notifications are delivered in the background."}
+PASS notifier process died
+--- notifier log at the time of death
+n0| 2026-12-10 22:26:55,075 notifier task_id=73c5bf76-64c9-46cc-b12f-124f88ef68b2 change_id=77c06be5-092d-4fb8-85e9-4ac38fa5a968 attendee_id=1 v1 msg=1796941614869-0 result=delivered
+n0| 2026-12-10 22:26:55,076 notifier TEST HOOK: simulating crash after recording delivery and before XACK
+
+--- AFTER CRASH: database
+change_id               | version |     previous_venue      |        new_venue        | recipient_count 
+--------------------------------------+---------+-------------------------+-------------------------+-----------------
+ 77c06be5-092d-4fb8-85e9-4ac38fa5a968 |       1 | Student Center Room 101 | Student Center Room 204 |               8
+(1 row)
+status   | count 
+-----------+-------
+ DELIVERED |     1
+ PENDING   |     7
+(2 rows)
+student_code |  status   | attempts | duplicate_skips | v | outcome | latest 
+--------------+-----------+----------+-----------------+---+---------+--------
+ S10001       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10002       | PENDING   |        0 |               0 |   |         | 
+ S10003       | PENDING   |        0 |               0 |   |         | 
+ S10004       | PENDING   |        0 |               0 |   |         | 
+ S10005       | PENDING   |        0 |               0 |   |         | 
+ S10006       | PENDING   |        0 |               0 |   |         | 
+ S10007       | PENDING   |        0 |               0 |   |         | 
+ S10008       | PENDING   |        0 |               0 |   |         | 
+(8 rows)
+--- AFTER CRASH: Redis pending entries (delivered, not acknowledged)
+1796941614869-0
+vm-729
+418
+1
+PASS exactly 1 SUCCESS row recorded before the crash
+PASS 7 tasks still PENDING (work not lost)
+PASS 1 message delivered-but-unacknowledged in Redis
+-- restarting notifier (no crash hook); the abandoned message becomes claimable after CLAIM_IDLE_MS=4000
+PASS all 8 delivered after restart
+--- AFTER RECOVERY: database
+change_id               | version |     previous_venue      |        new_venue        | recipient_count 
+--------------------------------------+---------+-------------------------+-------------------------+-----------------
+ 77c06be5-092d-4fb8-85e9-4ac38fa5a968 |       1 | Student Center Room 101 | Student Center Room 204 |               8
+(1 row)
+status   | count 
+-----------+-------
+ DELIVERED |     8
+(1 row)
+student_code |  status   | attempts | duplicate_skips | v | outcome | latest 
+--------------+-----------+----------+-----------------+---+---------+--------
+ S10001       | DELIVERED |        1 |               1 | 1 | SUCCESS | t
+ S10002       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10003       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10004       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10005       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10006       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10007       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10008       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+(8 rows)
+PASS exactly 8 SUCCESS rows for 8 distinct attendees (no duplicate, none lost)
+PASS the re-delivered message was recognised as a duplicate (duplicate_skips total = 1)
+PASS nothing left unacknowledged in Redis
+--- notifier log after restart
+n0| 2026-12-10 22:26:55,075 notifier task_id=73c5bf76-64c9-46cc-b12f-124f88ef68b2 change_id=77c06be5-092d-4fb8-85e9-4ac38fa5a968 attendee_id=1 v1 msg=1796941614869-0 result=delivered
+n0| 2026-12-10 22:26:56,528 notifier task_id=db545553-bd2b-4a22-91e4-7bcc7f8a9277 change_id=77c06be5-092d-4fb8-85e9-4ac38fa5a968 attendee_id=2 v1 msg=1796941614870-0 result=delivered
+n0| 2026-12-10 22:26:56,530 notifier task_id=7b1f4ed8-bd3a-4910-bdf9-d0a3e1c2e0a2 change_id=77c06be5-092d-4fb8-85e9-4ac38fa5a968 attendee_id=3 v1 msg=1796941614871-0 result=delivered
+n0| 2026-12-10 22:26:56,531 notifier task_id=2528e499-41f5-4ebc-a76a-2646fd034d82 change_id=77c06be5-092d-4fb8-85e9-4ac38fa5a968 attendee_id=4 v1 msg=1796941614871-1 result=delivered
+n0| 2026-12-10 22:26:56,532 notifier task_id=e283a2da-3ea2-45ba-a1ac-8b5d1f01c018 change_id=77c06be5-092d-4fb8-85e9-4ac38fa5a968 attendee_id=5 v1 msg=1796941614872-0 result=delivered
+n0| 2026-12-10 22:26:56,533 notifier task_id=34dd24c9-8b36-45d9-9ba9-1b924f6025a8 change_id=77c06be5-092d-4fb8-85e9-4ac38fa5a968 attendee_id=6 v1 msg=1796941614872-1 result=delivered
+n0| 2026-12-10 22:26:56,535 notifier task_id=462c989f-09d6-40b1-a493-cea9d9c4b73c change_id=77c06be5-092d-4fb8-85e9-4ac38fa5a968 attendee_id=7 v1 msg=1796941614873-0 result=delivered
+n0| 2026-12-10 22:26:56,537 notifier task_id=29b357b8-bfc2-453a-8ad5-6307ca448db0 change_id=77c06be5-092d-4fb8-85e9-4ac38fa5a968 attendee_id=8 v1 msg=1796941614873-1 result=delivered
+n0| 2026-12-10 22:26:59,615 notifier task_id=73c5bf76-64c9-46cc-b12f-124f88ef68b2 change_id=77c06be5-092d-4fb8-85e9-4ac38fa5a968 attendee_id=1 v1 msg=1796941614869-0 result=duplicate
+

@@ -1,0 +1,11 @@
+# TEMPORARY EXPERIMENT ONLY. Not part of the application. Used by: python scripts/final_experiments.py replication
+# One Redis primary + one asynchronous replica holding labelled test data (keys REPL_TEST:*). It never touches the app's Redis.
+# Run with its own project name so it cannot collide with the main stack:  docker compose -p fanfest-repl -f docker-compose.replication.yml up -d
+services:
+  redis-primary:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+  redis-replica:
+    image: redis:7-alpine
+    command: ["redis-server", "--replicaof", "redis-primary", "6379", "--appendonly", "no"]
+    depends_on: [redis-primary]

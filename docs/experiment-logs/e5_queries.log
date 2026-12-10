@@ -1,0 +1,67 @@
+==============================================================================
+E5. Query processing: three useful queries
+==============================================================================
+STARTING STATE:
+events | attendees | reservations 
+--------+-----------+--------------
+      5 |        24 |           71
+(1 row)
+PREDICTION: Q1 lists confirmed North Campus attendees, Q2 reports fill per event, Q3 combines the three campus fragments.
+PROCEDURE: run each query against the current data (after E1-E4).
+ACTUAL RESULT AND EVIDENCE:
+--- Q1 filter + join
+SELECT a.student_code, a.full_name, e.name AS event, r.status
+FROM reservations r JOIN attendees a ON a.id = r.attendee_id JOIN events e ON e.id = r.event_id
+WHERE e.campus = 'North Campus' AND r.status = 'CONFIRMED' ORDER BY e.name, a.student_code LIMIT 8;
+student_code |    full_name     |                event                |  status   
+--------------+------------------+-------------------------------------+-----------
+ S10001       | Avery Quill      | San Francisco 49ers Fan Watch Party | CONFIRMED
+ S10002       | Bram Okoye       | San Francisco 49ers Fan Watch Party | CONFIRMED
+ S10003       | Cleo Navarro     | San Francisco 49ers Fan Watch Party | CONFIRMED
+ S10004       | Dev Halloran     | San Francisco 49ers Fan Watch Party | CONFIRMED
+ S10005       | Elan Whitcombe   | San Francisco 49ers Fan Watch Party | CONFIRMED
+ S10006       | Farah Lindqvist  | San Francisco 49ers Fan Watch Party | CONFIRMED
+ S10007       | Gus Aldana       | San Francisco 49ers Fan Watch Party | CONFIRMED
+ S10008       | Hana Brightwater | San Francisco 49ers Fan Watch Party | CONFIRMED
+(8 rows)
+--- Q2 aggregate report
+SELECT e.name, e.capacity, count(*) FILTER (WHERE r.status='CONFIRMED') AS confirmed, count(*) FILTER (WHERE r.status='PENDING') AS pending,
+       count(*) FILTER (WHERE r.status='REJECTED') AS rejected, round(100.0*count(*) FILTER (WHERE r.status='CONFIRMED')/e.capacity,1) AS pct_full
+FROM events e LEFT JOIN reservations r ON r.event_id = e.id GROUP BY e.id ORDER BY e.id;
+name                      | capacity | confirmed | pending | rejected | pct_full 
+------------------------------------------------+----------+-----------+---------+----------+----------
+ San Francisco 49ers Fan Watch Party            |       49 |        12 |       0 |        0 |     24.5
+ Miami Heat Fan Watch Party                     |       30 |        10 |       0 |        0 |     33.3
+ WWE History Night: Ric Flair Career Discussion |       16 |        16 |       0 |        8 |    100.0
+ TEST FIXTURE: Concurrency Lab (capacity 5)     |        5 |         5 |       0 |       19 |    100.0
+ TEST FIXTURE: Outage Lab (capacity 10)         |       10 |         1 |       0 |        0 |     10.0
+(5 rows)
+--- Q3 combines campus fragments
+SELECT f.campus, count(*) AS events, sum(f.capacity) AS seats, sum(f.confirmed_count) AS confirmed
+FROM (SELECT * FROM frag.events_north UNION ALL SELECT * FROM frag.events_south UNION ALL SELECT * FROM frag.events_testlab) f
+GROUP BY f.campus ORDER BY f.campus;
+campus    | events | seats | confirmed 
+--------------+--------+-------+-----------
+ North Campus |      2 |    65 |        28
+ South Campus |      1 |    30 |        10
+ Test Lab     |      2 |    15 |         6
+(3 rows)
+--- Q1 plan (EXPLAIN)
+QUERY PLAN                                                 
+-----------------------------------------------------------------------------------------------------------
+ Limit  (cost=19.34..19.35 rows=1 width=105)
+   ->  Sort  (cost=19.34..19.35 rows=1 width=105)
+         Sort Key: e.name, a.student_code
+         ->  Nested Loop  (cost=0.31..19.33 rows=1 width=105)
+               ->  Nested Loop  (cost=0.16..14.35 rows=1 width=45)
+                     ->  Seq Scan on reservations r  (cost=0.00..1.31 rows=5 width=17)
+                           Filter: (status = 'CONFIRMED'::text)
+                     ->  Memoize  (cost=0.16..4.98 rows=1 width=36)
+                           Cache Key: r.event_id
+                           Cache Mode: logical
+                           ->  Index Scan using events_pkey on events e  (cost=0.15..4.97 rows=1 width=36)
+                                 Index Cond: (id = r.event_id)
+                                 Filter: (campus = 'North Campus'::text)
+               ->  Index Scan using attendees_pkey on attendees a  (cost=0.15..4.97 rows=1 width=68)
+                     Index Cond: (id = r.attendee_id)
+(15 rows)

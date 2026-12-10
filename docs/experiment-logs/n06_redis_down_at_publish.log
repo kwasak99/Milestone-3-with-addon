@@ -1,0 +1,83 @@
+==============================================================================
+N06 (extra). Venue change saved but Redis is down, so publishing notification work fails
+==============================================================================
+STARTING STATE:
+student_code |  status   |   reason   
+--------------+-----------+------------
+ S10001       | CONFIRMED | 
+ S10002       | CONFIRMED | 
+ S10003       | CONFIRMED | 
+ S10004       | CONFIRMED | 
+ S10005       | CONFIRMED | 
+ S10006       | CONFIRMED | 
+ S10007       | CONFIRMED | 
+ S10008       | CONFIRMED | 
+ S10009       | REJECTED  | EVENT_FULL
+ S10010       | PENDING   | 
+(10 rows)
+id |          venue          | venue_version 
+----+-------------------------+---------------
+  2 | Student Center Room 101 |             0
+(1 row)
+venue_changes | tasks | delivery_rows 
+---------------+-------+---------------
+             0 |     0 |             0
+(1 row)
+Redis stream length venue_notifications: 0
+PREDICTION: API still records the change (202) with published_to_queue=0 / unpublished_recoverable=8; tasks stay PENDING with last_published_at NULL; once Redis is back the notifier's sweeper publishes them and all 8 are delivered once.
+PROCEDURE: stop Redis; POST venue change; inspect DB; start Redis; wait for sweeper (<= ~20 s).
+ACTUAL RESULT AND EVIDENCE:
+HTTP 202 in 5 ms -> {"change_id": "e9f7a422-1f08-4e3b-8e75-df0ab265ec88", "event_id": 2, "version": 1, "previous_venue": "Student Center Room 101", "new_venue": "Student Center Room 204", "recipient_count": 8, "published_to_queue": 0, "unpublished_recoverable": 8, "duplicate": false, "message": "Venue change recorded. Notifications are delivered in the background."}
+PASS change accepted although Redis is down
+--- DB while Redis is down
+change_id               | version |     previous_venue      |        new_venue        | recipient_count 
+--------------------------------------+---------+-------------------------+-------------------------+-----------------
+ e9f7a422-1f08-4e3b-8e75-df0ab265ec88 |       1 | Student Center Room 101 | Student Center Room 204 |               8
+(1 row)
+status  | count 
+---------+-------
+ PENDING |     8
+(1 row)
+student_code | status  | attempts | duplicate_skips | v | outcome | latest 
+--------------+---------+----------+-----------------+---+---------+--------
+ S10001       | PENDING |        0 |               0 |   |         | 
+ S10002       | PENDING |        0 |               0 |   |         | 
+ S10003       | PENDING |        0 |               0 |   |         | 
+ S10004       | PENDING |        0 |               0 |   |         | 
+ S10005       | PENDING |        0 |               0 |   |         | 
+ S10006       | PENDING |        0 |               0 |   |         | 
+ S10007       | PENDING |        0 |               0 |   |         | 
+ S10008       | PENDING |        0 |               0 |   |         | 
+(8 rows)
+never_published 
+-----------------
+               8
+(1 row)
+PASS 8 tasks pending and never published
+-- Redis restarted; waiting for the notifier's sweeper
+PASS sweeper published and notifier delivered all 8
+--- after recovery
+change_id               | version |     previous_venue      |        new_venue        | recipient_count 
+--------------------------------------+---------+-------------------------+-------------------------+-----------------
+ e9f7a422-1f08-4e3b-8e75-df0ab265ec88 |       1 | Student Center Room 101 | Student Center Room 204 |               8
+(1 row)
+status   | count 
+-----------+-------
+ DELIVERED |     8
+(1 row)
+student_code |  status   | attempts | duplicate_skips | v | outcome | latest 
+--------------+-----------+----------+-----------------+---+---------+--------
+ S10001       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10002       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10003       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10004       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10005       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10006       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10007       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10008       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+(8 rows)
+PASS 8 SUCCESS rows, 8 distinct attendees
+--- notifier log
+n0| 2026-12-10 22:27:15,909 notifier dependency unavailable (ConnectionError); retrying
+n0| 2026-12-10 22:27:20,934 notifier sweeper re-published 8 pending tasks
+

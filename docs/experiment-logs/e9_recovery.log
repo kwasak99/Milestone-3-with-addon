@@ -1,0 +1,67 @@
+==============================================================================
+E9. Recovery: processor down with work waiting, redelivery, and commit vs acknowledgment
+==============================================================================
+STARTING STATE:
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               0 |        10 |              0 |       0 |        0
+(1 row)
+PREDICTION: (a) with the worker stopped, 12 requests stay PENDING (202) and wait in the Redis stream; (b) on restart all 12 are decided: 10 CONFIRMED, 2 REJECTED; (c) a message re-delivered after processing is skipped and changes nothing; (d) if the worker dies AFTER commit but BEFORE ack, the message stays pending, is redelivered, is skipped, and is then acknowledged, with the seat counted once.
+PROCEDURE: stop worker; submit 12 requests; inspect; start worker; inspect. Then XADD a duplicate message for a decided reservation. Then use CRASH_BEFORE_ACK=1 to kill the worker between COMMIT and XACK, and restart it.
+ACTUAL RESULT AND EVIDENCE:
+--- (a) responses while worker is down
+{202: 12}
+--- (a) DB after 5 s with no worker
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               0 |        10 |              0 |      12 |        0
+(1 row)
+--- (a) stream length / group
+43
+name processors consumers 6 pending 0 last-delivered-id 1796844705451-0 entries-read 31 lag 12
+PASS (a) all 12 PENDING, no seat consumed
+PASS (b) worker restart drains the backlog
+--- (b) after restart
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |              10 |         0 |             10 |       0 |        2
+(1 row)
+PASS (b) 10 confirmed, 2 rejected, counter 10
+(c) re-deliver an already processed message: 1796844721423-0
+--- (c) worker log for that reservation
+w0| 2026-12-09 19:31:58,937 worker request_id=62559794-6b9b-4f75-bc96-f892024e6f65 reservation_id=805ed895-6d1e-472f-a5f0-8763a289fcde msg=1796844712592-0 decision=CONFIRMED
+w0| 2026-12-09 19:32:01,425 worker request_id=62559794-6b9b-4f75-bc96-f892024e6f65 reservation_id=805ed895-6d1e-472f-a5f0-8763a289fcde msg=1796844721423-0 decision=skipped
+PASS (c) redelivery was skipped
+PASS (c) updated_at and counter unchanged
+--- (d) pending entries before
+0
+--- (d) after the crash: DB state (commit happened)
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               1 |         9 |              1 |       0 |        0
+(1 row)
+status   
+-----------
+ CONFIRMED
+(1 row)
+--- (d) after the crash: unacknowledged message still pending in Redis
+1
+1796844729056-0
+1796844729056-0
+vm-1530
+1
+PASS (d) committed but not acknowledged
+--- (d) worker log for this reservation
+w0| 2026-12-09 19:32:09,061 worker request_id=db229d56-e743-495d-be7d-fa33fa8898b1 reservation_id=51e1cb22-d353-482a-9ab8-915aa98f7621 msg=1796844729056-0 decision=CONFIRMED
+w0| 2026-12-09 19:32:09,062 worker TEST HOOK: simulating crash after COMMIT and before XACK
+--- (d) after restart: pending entries
+0
+--- (d) final state
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               1 |         9 |              1 |       0 |        0
+(1 row)
+--- (d) worker log for this reservation (after restart)
+w0| 2026-12-09 19:32:11,306 worker request_id=db229d56-e743-495d-be7d-fa33fa8898b1 reservation_id=51e1cb22-d353-482a-9ab8-915aa98f7621 msg=1796844729056-0 decision=skipped
+PASS (d) message redelivered, skipped, acknowledged
+PASS (d) seat counted exactly once

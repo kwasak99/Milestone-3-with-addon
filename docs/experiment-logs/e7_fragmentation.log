@@ -1,0 +1,80 @@
+==============================================================================
+E7. Horizontal fragmentation of events by campus (local logical fragmentation)
+==============================================================================
+STARTING STATE:
+campus    | count 
+--------------+-------
+ North Campus |     2
+ South Campus |     1
+ Test Lab     |     2
+(3 rows)
+PREDICTION: three fragments, pairwise disjoint, together equal to events, and exactly reconstructable.
+PROCEDURE: run db/experiments/fragmentation.sql, then test the three properties and run local and cross-campus queries.
+ACTUAL RESULT AND EVIDENCE:
+--- build
+DROP SCHEMA
+CREATE SCHEMA
+CREATE TABLE
+INSERT 0 3
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+INSERT 0 2
+INSERT 0 1
+INSERT 0 2
+CREATE VIEW
+CREATE FUNCTION
+psql:/home/claude/fanfest/db/experiments/fragmentation.sql:4: NOTICE:  schema "frag" does not exist, skipping
+--- fragment sizes
+f    | count 
+---------+-------
+ north   |     2
+ south   |     1
+ testlab |     2
+(3 rows)
+--- DISJOINT: ids that appear in more than one fragment
+0
+PASS disjoint
+--- COMPLETE: row counts
+base | fragments 
+------+-----------
+    5 |         5
+(1 row)
+--- RECONSTRUCTABLE: events EXCEPT union, both directions (must be 0 and 0)
+in_base_not_in_fragments | in_fragments_not_in_base 
+--------------------------+--------------------------
+                        0 |                        0
+(1 row)
+PASS complete and reconstructable
+--- routing: campus -> fragment (catalog)
+campus    |      fragment       |                  host                   
+--------------+---------------------+-----------------------------------------
+ North Campus | frag.events_north   | site A (here: same PostgreSQL instance)
+ South Campus | frag.events_south   | site B (here: same PostgreSQL instance)
+ Test Lab     | frag.events_testlab | site A (here: same PostgreSQL instance)
+(3 rows)
+--- campus-specific query (touches only frag.events_north)
+id |                      name                      | capacity 
+----+------------------------------------------------+----------
+  1 | San Francisco 49ers Fan Watch Party            |       49
+  3 | WWE History Night: Ric Flair Career Discussion |       16
+(2 rows)
+--- EXPLAIN of the campus-specific query
+QUERY PLAN                          
+--------------------------------------------------------------
+ Seq Scan on events_north  (cost=0.00..19.62 rows=4 width=32)
+   Filter: (campus = 'North Campus'::text)
+(2 rows)
+--- cross-campus query (reads all fragments)
+campus    | events | seats | confirmed 
+--------------+--------+-------+-----------
+ North Campus |      2 |    65 |         0
+ South Campus |      1 |    30 |         0
+ Test Lab     |      2 |    15 |         0
+(3 rows)
+--- insert into the wrong fragment is refused by the predicate
+ERROR:  new row for relation "events_south" violates check constraint "fragment_predicate"
+DETAIL:  Failing row contains (900, Wrong place, North Campus, 5, 0, f).

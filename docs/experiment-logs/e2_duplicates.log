@@ -1,0 +1,45 @@
+==============================================================================
+E2. Duplicate handling
+==============================================================================
+STARTING STATE:
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               0 |        10 |              0 |       0 |        0
+(1 row)
+PREDICTION: one reservation row and one consumed seat for S10001, however many times and however it is repeated.
+PROCEDURE: A) same request_id sent 6 times concurrently; B) 6 DIFFERENT request_ids for the same attendee+event, concurrently; C) a new request after the seat is confirmed.
+ACTUAL RESULT AND EVIDENCE:
+--- A) same request_id x6: (HTTP, reservation id, duplicate flag)
+202 9fbddd57 duplicate=True
+202 9fbddd57 duplicate=True
+202 9fbddd57 duplicate=False
+200 9fbddd57 duplicate=True
+200 9fbddd57 duplicate=True
+200 9fbddd57 duplicate=True
+PASS A) one distinct reservation id, exactly one non-duplicate
+--- B) 6 different request_ids: (HTTP, reservation id, duplicate flag)
+200 9fbddd57 duplicate=True
+200 9fbddd57 duplicate=True
+200 9fbddd57 duplicate=True
+200 9fbddd57 duplicate=True
+200 9fbddd57 duplicate=True
+200 9fbddd57 duplicate=True
+PASS B) every request mapped to the same reservation
+PASS settled
+--- C) new request after confirmation
+HTTP 200 status=CONFIRMED duplicate=True
+PASS C) answered 200 with the existing CONFIRMED reservation
+--- rows for this attendee and event
+status   | count 
+-----------+-------
+ CONFIRMED |     1
+(1 row)
+--- event state
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               1 |         9 |              1 |       0 |        0
+(1 row)
+PASS 1 reservation row, confirmed_count 1, remaining 9
+--- extra queue messages were produced by the repeats and ignored by the worker
+w0| 2026-12-09 19:31:25,498 worker request_id=2d4464c0-a694-48e6-ae9e-cf26f2fc96a6 reservation_id=9fbddd57-b47f-4cb3-bd0b-3015481e394a msg=1796844685492-0 decision=skipped
+w0| 2026-12-09 19:31:25,500 worker request_id=2d4464c0-a694-48e6-ae9e-cf26f2fc96a6 reservation_id=9fbddd57-b47f-4cb3-bd0b-3015481e394a msg=1796844685497-0 decision=skipped

@@ -1,0 +1,47 @@
+==============================================================================
+E3. Controlled failure inside the processing transaction
+==============================================================================
+STARTING STATE:
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               0 |        10 |              0 |       0 |        0
+(1 row)
+PREDICTION: worker updates events AND reservations, then raises before COMMIT: PostgreSQL rolls both back, so the row stays PENDING and confirmed_count stays 0. After 5 failed deliveries the request is REJECTED PROCESSING_ERROR with the counter still 0. No partial state at any time.
+PROCEDURE: start worker with FAULT_RATE=1 (always raise after the two UPDATEs, before COMMIT) and CLAIM_IDLE_MS=1000; submit one request; inspect DB while the worker is failing and after it gives up; then restart a healthy worker and retry.
+ACTUAL RESULT AND EVIDENCE:
+--- mid-failure (worker has attempted the UPDATEs and failed)
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               0 |        10 |              0 |       1 |        0
+(1 row)
+status  | reason 
+---------+--------
+ PENDING | 
+(1 row)
+PASS mid-failure: reservation still PENDING and counter still 0
+--- worker log: the failures
+w0| 2026-12-09 19:31:33,678 worker request_id=c694689c-6cd5-47e3-8f27-015f9274cee7 reservation_id=b9e5f732-e98a-41bb-8729-ccfee289ab26 failed attempt=1: injected fault before COMMIT
+w0| 2026-12-09 19:31:35,740 worker request_id=c694689c-6cd5-47e3-8f27-015f9274cee7 reservation_id=b9e5f732-e98a-41bb-8729-ccfee289ab26 failed attempt=2: injected fault before COMMIT
+--- redis pending-entries list (unacknowledged because commit never happened)
+1
+1796844693674-0
+1796844693674-0
+vm-1421
+1
+PASS after max attempts the request is rejected as PROCESSING_ERROR
+--- after the worker gave up
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               0 |        10 |              0 |       0 |        1
+(1 row)
+status  |      reason      
+----------+------------------
+ REJECTED | PROCESSING_ERROR
+(1 row)
+PASS counter still 0, no seat consumed by failed work
+PASS healthy worker: retry by the same attendee is CONFIRMED
+--- after healthy retry
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               1 |         9 |              1 |       0 |        1
+(1 row)

@@ -1,0 +1,81 @@
+==============================================================================
+N02. Stop the notification process, accept a venue change, restart the process
+==============================================================================
+STARTING STATE:
+student_code |  status   |   reason   
+--------------+-----------+------------
+ S10001       | CONFIRMED | 
+ S10002       | CONFIRMED | 
+ S10003       | CONFIRMED | 
+ S10004       | CONFIRMED | 
+ S10005       | CONFIRMED | 
+ S10006       | CONFIRMED | 
+ S10007       | CONFIRMED | 
+ S10008       | CONFIRMED | 
+ S10009       | REJECTED  | EVENT_FULL
+ S10010       | PENDING   | 
+(10 rows)
+id |          venue          | venue_version 
+----+-------------------------+---------------
+  2 | Student Center Room 101 |             0
+(1 row)
+venue_changes | tasks | delivery_rows 
+---------------+-------+---------------
+             0 |     0 |             0
+(1 row)
+Redis stream length venue_notifications: 0
+PREDICTION: change accepted (202) with notifier down; venue v1 recorded; 8 PENDING tasks and 8 messages waiting in Redis, 0 deliveries; after restart all 8 delivered, 1 SUCCESS each.
+PROCEDURE: notifier stopped; POST venue change; inspect status endpoint and tables; start notifier; poll until 8 DELIVERED.
+ACTUAL RESULT AND EVIDENCE:
+PASS notifier is not running
+HTTP 202 in 11 ms -> {"change_id": "815ad8b3-3946-4940-a0e1-4e2baf5b597c", "event_id": 2, "version": 1, "previous_venue": "Student Center Room 101", "new_venue": "Student Center Room 204", "recipient_count": 8, "published_to_queue": 8, "unpublished_recoverable": 0, "duplicate": false, "message": "Venue change recorded. Notifications are delivered in the background."}
+PASS change accepted while notifier down
+--- while notifier is DOWN: change, pending work, status endpoint
+change_id               | version |     previous_venue      |        new_venue        | recipient_count 
+--------------------------------------+---------+-------------------------+-------------------------+-----------------
+ 815ad8b3-3946-4940-a0e1-4e2baf5b597c |       1 | Student Center Room 101 | Student Center Room 204 |               8
+(1 row)
+status  | count 
+---------+-------
+ PENDING |     8
+(1 row)
+student_code | status  | attempts | duplicate_skips | v | outcome | latest 
+--------------+---------+----------+-----------------+---+---------+--------
+ S10001       | PENDING |        0 |               0 |   |         | 
+ S10002       | PENDING |        0 |               0 |   |         | 
+ S10003       | PENDING |        0 |               0 |   |         | 
+ S10004       | PENDING |        0 |               0 |   |         | 
+ S10005       | PENDING |        0 |               0 |   |         | 
+ S10006       | PENDING |        0 |               0 |   |         | 
+ S10007       | PENDING |        0 |               0 |   |         | 
+ S10008       | PENDING |        0 |               0 |   |         | 
+(8 rows)
+GET /api/organizer/notifications/status?change_id=815ad8b3-3946-4940-a0e1-4e2baf5b597c -> {"by_status": {"PENDING": 8}, "pending_never_published": 0, "successful_deliveries": 0}
+Redis stream length: 8
+PASS venue change recorded
+PASS 8 pending, 0 delivered
+PASS client shows current venue even though nobody has been notified
+-- restarting notifier
+PASS all 8 delivered after recovery
+--- after recovery
+change_id               | version |     previous_venue      |        new_venue        | recipient_count 
+--------------------------------------+---------+-------------------------+-------------------------+-----------------
+ 815ad8b3-3946-4940-a0e1-4e2baf5b597c |       1 | Student Center Room 101 | Student Center Room 204 |               8
+(1 row)
+status   | count 
+-----------+-------
+ DELIVERED |     8
+(1 row)
+student_code |  status   | attempts | duplicate_skips | v | outcome | latest 
+--------------+-----------+----------+-----------------+---+---------+--------
+ S10001       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10002       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10003       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10004       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10005       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10006       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10007       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10008       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+(8 rows)
+PASS 8 SUCCESS rows, 8 distinct attendees, recipient set correct
+

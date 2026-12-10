@@ -1,0 +1,112 @@
+==============================================================================
+N04. Change the venue a second time
+==============================================================================
+STARTING STATE:
+student_code |  status   |   reason   
+--------------+-----------+------------
+ S10001       | CONFIRMED | 
+ S10002       | CONFIRMED | 
+ S10003       | CONFIRMED | 
+ S10004       | CONFIRMED | 
+ S10005       | CONFIRMED | 
+ S10006       | CONFIRMED | 
+ S10007       | CONFIRMED | 
+ S10008       | CONFIRMED | 
+ S10009       | REJECTED  | EVENT_FULL
+ S10010       | PENDING   | 
+(10 rows)
+id |          venue          | venue_version 
+----+-------------------------+---------------
+  2 | Student Center Room 101 |             0
+(1 row)
+venue_changes | tasks | delivery_rows 
+---------------+-------+---------------
+             0 |     0 |             0
+(1 row)
+Redis stream length venue_notifications: 0
+PREDICTION: second change gets version 2 and a new change_id; it creates 8 new tasks and 8 new SUCCESS rows (16 total, 2 per attendee, one per change); the first change's rows are untouched; v1 notices are flagged as older, v2 as current; an organizer retry carrying the same change_id creates nothing new.
+PROCEDURE: change to Room 204 (v1), wait for delivery; change to 'Student Center Room 310' (v2), wait; query; look at the attendee-facing notification list; repeat the v2 request with its change_id.
+ACTUAL RESULT AND EVIDENCE:
+PASS v1 delivered
+change 1: {"change_id": "1812469a-ffea-4509-ac55-e7f424752c05", "event_id": 2, "version": 1, "previous_venue": "Student Center Room 101", "new_venue": "Student Center Room 204", "recipient_count": 8, "published_to_queue": 8, "unpublished_recoverable": 0, "duplicate": false, "message": "Venue change recorded. Notifications are delivered in the background."}
+change 2: {"change_id": "2ce113a6-fd8c-4436-a593-326d4e46abb0", "event_id": 2, "version": 2, "previous_venue": "Student Center Room 204", "new_venue": "Student Center Room 310", "recipient_count": 8, "published_to_queue": 8, "unpublished_recoverable": 0, "duplicate": false, "message": "Venue change recorded. Notifications are delivered in the background."}
+PASS distinct change ids and versions 1, 2
+PASS v2 delivered
+--- change 1 evidence
+change_id               | version |     previous_venue      |        new_venue        | recipient_count 
+--------------------------------------+---------+-------------------------+-------------------------+-----------------
+ 1812469a-ffea-4509-ac55-e7f424752c05 |       1 | Student Center Room 101 | Student Center Room 204 |               8
+(1 row)
+status   | count 
+-----------+-------
+ DELIVERED |     8
+(1 row)
+student_code |  status   | attempts | duplicate_skips | v | outcome | latest 
+--------------+-----------+----------+-----------------+---+---------+--------
+ S10001       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10002       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10003       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10004       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10005       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10006       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10007       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10008       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+(8 rows)
+--- change 2 evidence
+change_id               | version |     previous_venue      |        new_venue        | recipient_count 
+--------------------------------------+---------+-------------------------+-------------------------+-----------------
+ 2ce113a6-fd8c-4436-a593-326d4e46abb0 |       2 | Student Center Room 204 | Student Center Room 310 |               8
+(1 row)
+status   | count 
+-----------+-------
+ DELIVERED |     8
+(1 row)
+student_code |  status   | attempts | duplicate_skips | v | outcome | latest 
+--------------+-----------+----------+-----------------+---+---------+--------
+ S10001       | DELIVERED |        1 |               0 | 2 | SUCCESS | t
+ S10002       | DELIVERED |        1 |               0 | 2 | SUCCESS | t
+ S10003       | DELIVERED |        1 |               0 | 2 | SUCCESS | t
+ S10004       | DELIVERED |        1 |               0 | 2 | SUCCESS | t
+ S10005       | DELIVERED |        1 |               0 | 2 | SUCCESS | t
+ S10006       | DELIVERED |        1 |               0 | 2 | SUCCESS | t
+ S10007       | DELIVERED |        1 |               0 | 2 | SUCCESS | t
+ S10008       | DELIVERED |        1 |               0 | 2 | SUCCESS | t
+(8 rows)
+--- delivery_log summary per change
+version |              change_id               | success_rows | attendees | all_latest_when_delivered 
+---------+--------------------------------------+--------------+-----------+---------------------------
+       1 | 1812469a-ffea-4509-ac55-e7f424752c05 |            8 |         8 | t
+       2 | 2ce113a6-fd8c-4436-a593-326d4e46abb0 |            8 |         8 | t
+(2 rows)
+PASS 16 SUCCESS rows: 8 per change
+PASS v1 deliveries were 'latest' when sent, v2 were too (v1 notifications sent before v2 existed)
+--- client view: GET /api/notifications?student_code=S10001
+[
+ {
+  "change_id": "2ce113a6-fd8c-4436-a593-326d4e46abb0",
+  "event_id": 2,
+  "event_name": "Miami Heat Fan Watch Party",
+  "venue_version": 2,
+  "new_venue": "Student Center Room 310",
+  "delivered_at": "2026-12-10T22:26:39.426867+00:00",
+  "is_latest": true,
+  "current_venue": "Student Center Room 310",
+  "current_version": 2
+ },
+ {
+  "change_id": "1812469a-ffea-4509-ac55-e7f424752c05",
+  "event_id": 2,
+  "event_name": "Miami Heat Fan Watch Party",
+  "venue_version": 1,
+  "new_venue": "Student Center Room 204",
+  "delivered_at": "2026-12-10T22:26:39.369024+00:00",
+  "is_latest": false,
+  "current_venue": "Student Center Room 310",
+  "current_version": 2
+ }
+]
+PASS attendee sees v2 as current and v1 as older/superseded
+PASS event interface shows the current venue (v2)
+organizer retry with change_id of v2 -> 200 {"change_id": "2ce113a6-fd8c-4436-a593-326d4e46abb0", "event_id": "2", "version": "2", "previous_venue": "Student Center Room 204", "new_venue": "Student Center Room 310", "recipient_count": "8", "created_at": "2026-12-10 22:26:39.424552+00:00", "duplicate": true}
+PASS retrying the same organizer request is recognised (200, duplicate) and creates nothing
+

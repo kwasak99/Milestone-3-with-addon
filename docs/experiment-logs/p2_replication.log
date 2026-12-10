@@ -1,0 +1,57 @@
+==============================================================================
+P2. Bounded Redis replication experiment (temporary primary + one asynchronous replica, labelled test data only)
+==============================================================================
+STARTING STATE:
+no experiment instances running; the application's own Redis and PostgreSQL are not touched
+PREDICTION: writes appear on the replica within milliseconds while the link is up; once the connection is interrupted the replica keeps serving OLD data (stale reads); writes made to the primary during the interruption are missing on the replica, and if the primary is lost they are lost with it unless its own AOF file survives.
+PROCEDURE: start primary+replica; write REPL_TEST:* data; check the replica; interrupt the replication connection (set a password on the primary, kill the replica's connection: the replica cannot re-authenticate); write more; compare offsets; kill the primary; inspect the replica; promote it; restart the old primary; observe what resync does.
+ACTUAL RESULT AND EVIDENCE:
+PASS replica linked to primary
+--- primary
+role=master, master_repl_offset=0
+--- replica
+role=slave, master_link_status=up, master_last_io_seconds_ago=0, master_repl_offset=0, slave_repl_offset=0
+PASS initial full sync finished (sentinel visible on replica)
+--- replication delay: time for the last write to become visible on the replica (includes redis-cli process start)
+3 ms
+--- WAIT 1 1000 on primary (returns number of replicas that acknowledged)
+1
+--- replica reads (link up)
+TEST DATA written while the link was UP (1)
+TEST DATA written while the link was UP (2)
+TEST DATA written while the link was UP (3)
+stream length on replica: 1
+PASS replica has all 3 keys and the stream entry
+--- offsets with link up (equal = no lag)
+primary master_repl_offset=442  replica slave_repl_offset=442
+== Interrupt the replication connection (primary stays up)
+PASS replication link is DOWN on the replica
+--- replica status
+role=slave, master_link_status=down, master_last_io_seconds_ago=-1, master_link_down_since_seconds=0, master_repl_offset=442, slave_repl_offset=442
+--- WAIT 1 500 on primary (0 = no replica acknowledged: the writer can know)
+0
+--- LAG: bytes of replication stream the replica is missing
+primary offset=840  replica offset=442  behind by 398 bytes
+--- STALE READ: replica still answers, with old data
+after_partition:1 on PRIMARY -> RECENT WRITE during interruption (1)
+after_partition:1 on REPLICA -> (nil)
+stream length primary/replica: 2 / 1
+PASS replica is stale (missing the recent write)
+== Lose the primary
+--- replica after primary is gone
+role=slave, master_link_status=down, master_last_io_seconds_ago=-1, master_link_down_since_seconds=3, master_repl_offset=442, slave_repl_offset=442
+--- replica still readable: 'before' data present, 'after_partition' data absent
+TEST DATA written while the link was UP (3)
+== Manual promotion (no automatic failover was configured)
+--- replica is now
+role=master, master_repl_offset=442
+PASS recent writes are missing from the promoted replica
+== Old primary comes back (its AOF file is still on disk)
+--- old primary, own data
+after_partition:1 -> RECENT WRITE during interruption (1)
+PASS AOF persistence kept the recent write on the old primary
+== Rejoin the old primary as a replica of the promoted node (what a naive failover would do)
+--- old primary after resync
+after_partition:1 -> (nil)
+role=slave, master_link_status=up, master_last_io_seconds_ago=2, master_repl_offset=456, slave_repl_offset=456
+PASS resync overwrote the only surviving copy of the recent writes

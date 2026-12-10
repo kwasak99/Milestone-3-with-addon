@@ -1,0 +1,59 @@
+==============================================================================
+N07 (extra). Status visibility with a permanently failing recipient
+==============================================================================
+STARTING STATE:
+student_code |  status   |   reason   
+--------------+-----------+------------
+ S10001       | CONFIRMED | 
+ S10002       | CONFIRMED | 
+ S10003       | CONFIRMED | 
+ S10004       | CONFIRMED | 
+ S10005       | CONFIRMED | 
+ S10006       | CONFIRMED | 
+ S10007       | CONFIRMED | 
+ S10008       | CONFIRMED | 
+ S10009       | REJECTED  | EVENT_FULL
+ S10010       | PENDING   | 
+(10 rows)
+id |          venue          | venue_version 
+----+-------------------------+---------------
+  2 | Student Center Room 101 |             0
+(1 row)
+venue_changes | tasks | delivery_rows 
+---------------+-------+---------------
+             0 |     0 |             0
+(1 row)
+Redis stream length venue_notifications: 0
+PREDICTION: 7 tasks DELIVERED, S10003's task is retried 3 times then marked FAILED (3 FAILED log rows, 0 SUCCESS); the status endpoint shows {DELIVERED:7, FAILED:1}.
+PROCEDURE: start notifier with FAIL_CODES=S10003 (test hook); POST venue change; wait; call status endpoints.
+ACTUAL RESULT AND EVIDENCE:
+PASS 7 delivered and 1 failed
+--- GET /api/organizer/notifications/status
+{"by_status": {"DELIVERED": 7, "FAILED": 1}, "pending_never_published": 0, "successful_deliveries": 7}
+--- GET /api/organizer/venue-changes?event_id=2
+[
+ {
+  "change_id": "6371959e-41f8-4fa8-80ba-76dcc4fd395c",
+  "event_id": 2,
+  "version": 1,
+  "previous_venue": "Student Center Room 101",
+  "new_venue": "Student Center Room 204",
+  "recipient_count": 8,
+  "created_at": "2026-12-10T22:27:36.131017+00:00",
+  "pending": 0,
+  "delivered": 7,
+  "failed": 1
+ }
+]
+--- failed task and attempts
+student_code | status | attempts |         last_error         
+--------------+--------+----------+----------------------------
+ S10003       | FAILED |        3 | simulated provider failure
+(1 row)
+outcome | count 
+---------+-------
+ FAILED  |     3
+ SUCCESS |     7
+(2 rows)
+PASS failed recipient has 0 SUCCESS rows
+

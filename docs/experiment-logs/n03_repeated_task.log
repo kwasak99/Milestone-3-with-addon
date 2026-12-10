@@ -1,0 +1,67 @@
+==============================================================================
+N03. Deliver the same notification task more than once
+==============================================================================
+STARTING STATE:
+student_code |  status   |   reason   
+--------------+-----------+------------
+ S10001       | CONFIRMED | 
+ S10002       | CONFIRMED | 
+ S10003       | CONFIRMED | 
+ S10004       | CONFIRMED | 
+ S10005       | CONFIRMED | 
+ S10006       | CONFIRMED | 
+ S10007       | CONFIRMED | 
+ S10008       | CONFIRMED | 
+ S10009       | REJECTED  | EVENT_FULL
+ S10010       | PENDING   | 
+(10 rows)
+id |          venue          | venue_version 
+----+-------------------------+---------------
+  2 | Student Center Room 101 |             0
+(1 row)
+venue_changes | tasks | delivery_rows 
+---------------+-------+---------------
+             0 |     0 |             0
+(1 row)
+Redis stream length venue_notifications: 0
+PREDICTION: after the first change is delivered (8 SUCCESS rows), re-publishing every task 3 more times (24 extra stream messages, consumed by 2 competing notifiers) and one task 10 more times leaves exactly 8 SUCCESS rows; duplicate_skips counts the repeats.
+PROCEDURE: change venue; wait for 8 DELIVERED; XADD the identical task messages again; wait until the stream is drained; compare delivery rows before and after.
+ACTUAL RESULT AND EVIDENCE:
+PASS 8 delivered first time
+SUCCESS rows before replay: 8
+injected 34 duplicate task messages
+PASS all duplicate messages consumed
+XPENDING (messages delivered but unacked): 0
+PASS all duplicates acknowledged
+SUCCESS rows after replay: 8
+PASS still exactly 8 SUCCESS rows
+PASS no attendee has more than one SUCCESS row for this change
+--- per-attendee evidence (duplicate_skips = repeats recognised)
+change_id               | version |     previous_venue      |        new_venue        | recipient_count 
+--------------------------------------+---------+-------------------------+-------------------------+-----------------
+ 261ae666-ed50-4c12-8d72-597eade9d32e |       1 | Student Center Room 101 | Student Center Room 204 |               8
+(1 row)
+status   | count 
+-----------+-------
+ DELIVERED |     8
+(1 row)
+student_code |  status   | attempts | duplicate_skips | v | outcome | latest 
+--------------+-----------+----------+-----------------+---+---------+--------
+ S10001       | DELIVERED |        1 |              13 | 1 | SUCCESS | t
+ S10002       | DELIVERED |        1 |               3 | 1 | SUCCESS | t
+ S10003       | DELIVERED |        1 |               3 | 1 | SUCCESS | t
+ S10004       | DELIVERED |        1 |               3 | 1 | SUCCESS | t
+ S10005       | DELIVERED |        1 |               3 | 1 | SUCCESS | t
+ S10006       | DELIVERED |        1 |               3 | 1 | SUCCESS | t
+ S10007       | DELIVERED |        1 |               3 | 1 | SUCCESS | t
+ S10008       | DELIVERED |        1 |               3 | 1 | SUCCESS | t
+(8 rows)
+total duplicate_skips: 34
+PASS all 34 duplicate messages recognised as duplicates
+--- notifier log: result=duplicate lines (count)
+34
+--- backstop: try to insert a 2nd SUCCESS row directly in SQL
+ERROR:  duplicate key value violates unique constraint "one_success_per_change_attendee"
+DETAIL:  Key (change_id, attendee_id)=(261ae666-ed50-4c12-8d72-597eade9d32e, 1) already exists.
+PASS unique index rejected the second SUCCESS row
+

@@ -1,0 +1,54 @@
+==============================================================================
+P1. Persistence: controlled restarts of API, processor, PostgreSQL and Redis
+==============================================================================
+STARTING STATE:
+38 confirmed reservations (all events); fingerprint of all reservations + counters = 5b7777e1dff19ef4...
+Redis config in use: appendonly yes, appendfsync everysec (docker-compose.yml)
+PREDICTION: after each restart the confirmed list is byte-for-byte identical; Redis keeps its stream, consumer group and unread messages across a graceful restart; a Redis data loss leaves PENDING rows in PostgreSQL that the sweeper re-queues.
+PROCEDURE: restart each component in turn and compare the confirmed list; then test Redis separately with waiting messages, a hard kill, and a simulated total loss (FLUSHALL).
+ACTUAL RESULT AND EVIDENCE:
+-- restart API
+PASS restart API: system healthy again
+PASS restart API: all 38 confirmed records unchanged
+PASS restart API: fingerprint unchanged
+-- restart processor
+PASS restart processor: system healthy again
+PASS restart processor: all 38 confirmed records unchanged
+PASS restart processor: fingerprint unchanged
+-- restart PostgreSQL
+PASS restart PostgreSQL: system healthy again
+first API calls after PostgreSQL restart (HTTP): [200, 200, 200]
+PASS restart PostgreSQL: all 38 confirmed records unchanged
+PASS restart PostgreSQL: fingerprint unchanged
+-- restart Redis (graceful)
+PASS restart Redis (graceful): system healthy again
+PASS restart Redis (graceful): all 38 confirmed records unchanged
+PASS restart Redis (graceful): fingerprint unchanged
+== Redis: what survives a restart
+--- 3 requests accepted while no worker runs: stream length / group / unread messages
+50
+name processors consumers 1 pending 0 last-delivered-id 1796845156883-0 entries-read  lag
+unread (after last-delivered-id): 3
+--- after graceful Redis restart: stream length / group / unread messages
+50
+name processors consumers 1 pending 0 last-delivered-id 1796845156883-0 entries-read  lag
+unread (after last-delivered-id): 3
+PASS stream, consumer group and the 3 waiting messages survived the restart
+PASS waiting requests processed after restart
+--- event 5
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               3 |         7 |              3 |       0 |        0
+(1 row)
+== Redis hard kill (SIGKILL / docker kill) immediately after a request is accepted
+stream length right after the request: 51; after hard kill + restart: 51 -> message retained | PostgreSQL status: PENDING
+PASS request completed after hard kill
+== Simulated TOTAL Redis data loss (FLUSHALL = empty volume): PostgreSQL says PENDING, Redis knows nothing
+stream length now: 0 | DB status: PENDING (PENDING in PostgreSQL, absent from Redis)
+PASS reconciled: sweeper re-queued the PENDING row and it was confirmed
+time from worker start to CONFIRMED: 24 s (sweeper runs every 10 s, re-queues rows PENDING > 20 s)
+--- worker log excerpt
+w0| 2026-12-09 19:40:29,114 worker re-queued 1 stale pending
+w0| 2026-12-09 19:40:29,117 worker request_id=2b7ccf3f-15e9-4891-a37a-cb9a7377178e reservation_id=36b2fe22-359c-4e72-8455-0d4687b7bee5 msg=1796845229113-0 decision=CONFIRMED
+PASS every originally confirmed record is still confirmed
+PASS integrity report consistent

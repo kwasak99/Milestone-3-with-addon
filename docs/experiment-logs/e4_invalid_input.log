@@ -1,0 +1,30 @@
+==============================================================================
+E4. Invalid input
+==============================================================================
+STARTING STATE:
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               1 |         9 |              1 |       0 |        0
+(1 row)
+fingerprint(all reservations + counters) = 175aed05f11388a01f5e87fed67a3d58b81475e0712d896266d242ac9cf221ab
+PREDICTION: unknown event 404, unknown attendee 404, malformed bodies 422 with useful details; fingerprint unchanged.
+PROCEDURE: send seven bad requests with raw HTTP; record each response; recompute the fingerprint.
+ACTUAL RESULT AND EVIDENCE:
+[unknown event] HTTP 404: {"error":"event_not_found","message":"No event with id 999."}
+PASS unknown event -> 404
+[unknown attendee] HTTP 404: {"error":"attendee_not_found","message":"No attendee S99999."}
+PASS unknown attendee -> 404
+[not JSON at all] HTTP 422: {"error":"validation_failed","message":"Request was rejected before any reservation was created.","details":[{"field":"body","message":"JSON decode error"}]}
+PASS not JSON at all -> 422
+[empty object] HTTP 422: {"error":"validation_failed","message":"Request was rejected before any reservation was created.","details":[{"field":"student_code","message":"Field required"},{"field":"event_id","message":"Field required"}]}
+PASS empty object -> 422
+[wrong types] HTTP 422: {"error":"validation_failed","message":"Request was rejected before any reservation was created.","details":[{"field":"student_code","message":"Input should be a valid string"},{"field":"event_id","message":"Input should be a valid integer, unable to parse string as an integer"}]}
+PASS wrong types -> 422
+[bad request_id] HTTP 422: {"error":"validation_failed","message":"Request was rejected before any reservation was created.","details":[{"field":"request_id","message":"Input should be a valid UUID, invalid character: found `n` at 0"}]}
+PASS bad request_id -> 422
+[negative event_id] HTTP 422: {"error":"validation_failed","message":"Request was rejected before any reservation was created.","details":[{"field":"event_id","message":"Input should be greater than 0"}]}
+PASS negative event_id -> 422
+--- fingerprint after
+175aed05f11388a01f5e87fed67a3d58b81475e0712d896266d242ac9cf221ab
+PASS valid data unchanged by invalid requests
+PASS a valid request still works afterwards

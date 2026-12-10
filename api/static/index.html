@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Campus Fan Fest: reserve a seat</title>
+<style>
+:root{--paper:#f2f4ef;--ink:#1c2b2a;--muted:#5d6b68;--line:#cdd5cf;--card:#fff;
+--pend:#8a5a00;--pendbg:#fff1cf;--ok:#17623a;--okbg:#d8f0e0;--bad:#9b2335;--badbg:#fadadd;--accent:#17623a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 "Avenir Next","Segoe UI",Helvetica,Arial,sans-serif}
+header{padding:28px 20px 8px;max-width:1040px;margin:auto}
+h1{margin:0;font:700 clamp(28px,6vw,46px)/1.05 "Arial Narrow","Franklin Gothic Medium",Arial,sans-serif;letter-spacing:-.01em}
+header p{margin:8px 0 0;color:var(--muted);max-width:60ch}
+main{max-width:1040px;margin:auto;padding:12px 20px 48px;display:grid;gap:24px}
+h2{font-size:18px;margin:0 0 10px}
+.who{display:grid;gap:6px;max-width:420px}
+label{font-weight:600;font-size:14px}
+input{font:inherit;padding:10px 12px;border:1.5px solid var(--line);border-radius:8px;background:#fff;width:100%}
+input:focus,button:focus-visible{outline:3px solid #86c9a0;outline-offset:1px}
+.hint{font-size:13px;color:var(--muted)}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(290px,1fr))}
+.ev{background:var(--card);border:1.5px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.ev.test{border-style:dashed;background:#fafbf8}
+.ev h3{margin:0;font-size:18px;line-height:1.2}
+.campus{color:var(--muted);font-size:14px}
+.bar{height:12px;border-radius:6px;background:#e6ebe7;overflow:hidden;display:flex}
+.bar i{display:block;height:100%}.bar .c{background:var(--accent)}.bar .p{background:#e0a526}
+.nums{display:flex;justify-content:space-between;font-size:14px;gap:8px;flex-wrap:wrap}
+button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:12px 16px;background:var(--accent);color:#fff;cursor:pointer;min-height:44px}
+button:disabled{background:#aab5ae;cursor:not-allowed}
+button.alt{background:#fff;color:var(--ink);border:1.5px solid var(--ink)}
+.badge{display:inline-block;padding:2px 10px;border-radius:99px;font-weight:700;font-size:13px}
+.PENDING{background:var(--pendbg);color:var(--pend)}.CONFIRMED{background:var(--okbg);color:var(--ok)}.REJECTED{background:var(--badbg);color:var(--bad)}
+.list{display:grid;gap:10px}
+.res{background:var(--card);border:1.5px solid var(--line);border-left-width:6px;border-radius:10px;padding:12px 14px}
+.res.PENDING{border-left-color:#e0a526}.res.CONFIRMED{border-left-color:var(--accent)}.res.REJECTED{border-left-color:var(--bad)}
+.res p{margin:4px 0 0;font-size:14px}
+.notice{padding:12px 14px;border-radius:10px;background:var(--badbg);color:var(--bad);font-weight:600}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row input{flex:1;min-width:200px}
+.empty{color:var(--muted)}
+.venue{font-size:15px;margin-top:4px}
+.OLD{background:#e4e8e6;color:#26302d}
+.svc{padding:12px 14px;border-radius:10px;font-weight:600;border:1.5px solid}
+.svc.warn{background:#fff1cf;color:#6b4500;border-color:#e0a526}
+.svc.down{background:#e4e8e6;color:#26302d;border-color:#6f7c78}
+@media (prefers-reduced-motion:no-preference){.bar i{transition:width .4s}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Campus Fan Fest</h1>
+  <p>Reserve one seat per event. A request is only a seat once it says <span class="badge CONFIRMED">Confirmed</span>.</p>
+</header>
+<main>
+  <section class="who">
+    <label for="code">Your student ID</label>
+    <input id="code" list="people" placeholder="S10001" maxlength="6" autocomplete="off" inputmode="text">
+    <datalist id="people"></datalist>
+    <span class="hint">Demo IDs only: S10001 to S10024 (fictional students).</span>
+  </section>
+  <div id="svc" class="svc" role="status" hidden></div>
+  <div id="notice" role="alert" hidden></div>
+  <section><h2>Events</h2><div id="events" class="grid" aria-live="polite"></div></section>
+  <section>
+    <h2>Your reservations</h2>
+    <div class="row"><input id="lookup" placeholder="Look up by student ID or reservation ID" aria-label="Look up reservations">
+    <button class="alt" id="find">Check status</button></div>
+    <div id="mine" class="list" style="margin-top:12px" aria-live="polite"></div>
+  </section>
+  <section>
+    <h2>Venue notices</h2>
+    <div id="notes" class="list" aria-live="polite"><p class="empty">Enter a student ID above to see venue notices.</p></div>
+  </section>
+</main>
+<script>
+const $=s=>document.querySelector(s), esc=t=>String(t??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const LABEL={PENDING:"Pending: not confirmed yet",CONFIRMED:"Confirmed",REJECTED:"Rejected"};
+const REASON={EVENT_FULL:"The event is full.",PROCESSING_ERROR:"The request could not be processed."};
+let blocked=false;
+let tracked=JSON.parse(localStorage.getItem("tracked")||"[]"), shown=[];   // reservation ids from this browser
+
+function note(msg){const n=$("#notice");n.hidden=!msg;n.textContent=msg||""}
+async function api(path,opt){
+  try{const r=await fetch("/api"+path,opt);let b=null;try{b=await r.json()}catch{}return{ok:r.ok,status:r.status,body:b}}
+  catch{return{ok:false,status:0,body:{message:"Cannot reach the server. Nothing was reserved."}}}
+}
+function errText(r){const b=r.body||{};
+  if(b.details)return b.details.map(d=>d.message).join("; ");
+  return b.message||"Something went wrong. Nothing was reserved."}
+
+async function loadEvents(){
+  const r=await api("/events"); if(!r.ok){$("#events").innerHTML='<p class="empty">Availability cannot be shown right now (service unavailable).</p>';return}
+  $("#events").innerHTML=r.body.map(e=>{
+    const c=e.confirmed_count/e.capacity*100,p=e.pending/e.capacity*100,full=e.available<=0;
+    return `<article class="ev ${e.is_test_fixture?"test":""}"><div><h3>${esc(e.name)}</h3><div class="campus">${esc(e.campus)}</div>
+    <div class="venue" data-venue-version="${e.venue_version}"><b>Venue:</b> ${esc(e.venue)}${e.venue_version?` <span class="badge CONFIRMED">changed (v${e.venue_version})</span>`:""}</div></div>
+    <div class="bar" role="img" aria-label="${e.confirmed_count} confirmed of ${e.capacity}"><i class="c" style="width:${c}%"></i><i class="p" style="width:${Math.min(p,100-c)}%"></i></div>
+    <div class="nums"><span><b>${e.available}</b> of ${e.capacity} seats open</span><span>${e.pending} pending</span></div>
+    <button data-ev="${e.id}" ${blocked?"disabled":""}>${full?"Join request anyway (full)":"Reserve 1 seat"}</button></article>`}).join("");
+}
+async function health(){
+  const r=await api("/health"),b=r.body||{};let msg="",cls="";
+  if(r.status===0){msg="UNAVAILABLE: cannot reach the reservation server. Nothing can be reserved or confirmed right now. Seats already confirmed are not affected.";cls="down"}
+  else if(b.postgres==="down"){msg="UNAVAILABLE: the database is down. New requests are refused and nothing is created. Confirmed seats are safe on disk.";cls="down"}
+  else if(b.redis==="down"){msg="DEGRADED: the processing queue is down. A request you send will stay Pending and is NOT confirmed until the queue returns.";cls="warn"}
+  $("#svc").hidden=!msg;$("#svc").className="svc "+cls;$("#svc").textContent=msg;
+  blocked=cls==="down";document.querySelectorAll("button[data-ev]").forEach(x=>x.disabled=blocked);
+}
+function card(r){return `<div class="res ${r.status}"><b>${esc(r.event_name)}</b> <span class="badge ${r.status}">${LABEL[r.status]}</span>
+  <p>${esc(r.student_code)} · ref ${esc(r.id.slice(0,8))}${r.reason?" · "+esc(REASON[r.reason]||r.reason):""}</p></div>`}
+function render(list){shown=list;$("#mine").innerHTML=list.length?list.map(card).join(""):'<p class="empty">No reservations to show yet. Reserve a seat above.</p>'}
+
+async function reserve(eventId){
+  note(""); const code=$("#code").value.trim().toUpperCase();
+  if(!/^S\d{5}$/.test(code)){note("Enter a student ID like S10001 first.");$("#code").focus();return}
+  const r=await api("/reservations",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({student_code:code,event_id:eventId,request_id:crypto.randomUUID()})});
+  if(r.status===202||r.status===200){track(r.body.id); note(""); if(r.body.duplicate)note("You already have a live request for this event; showing it.");}
+  else if(r.status===503&&r.body&&r.body.id){track(r.body.id);note(errText(r))}   // pending, explicitly NOT confirmed
+  else note(errText(r));
+  $("#lookup").value=code; await refresh(); loadEvents();
+}
+function track(id){if(!tracked.includes(id)){tracked.unshift(id);tracked=tracked.slice(0,20);localStorage.setItem("tracked",JSON.stringify(tracked))}}
+async function loadNotes(){
+  const q=($("#lookup").value||$("#code").value).trim().toUpperCase(); if(!/^S\d{5}$/.test(q))return;
+  const r=await api("/notifications?student_code="+q); if(!r.ok)return;
+  $("#notes").innerHTML=r.body.length?r.body.map(n=>`<div class="res ${n.is_latest?"CONFIRMED":"PENDING"}"><b>${esc(n.event_name)}</b>
+    <span class="badge ${n.is_latest?"CONFIRMED":"OLD"}">${n.is_latest?"Current":"Older notice: superseded"}</span>
+    <p>Change v${n.venue_version}: moved to <b>${esc(n.new_venue)}</b>${n.is_latest?"":` &middot; the venue is now <b>${esc(n.current_venue)}</b> (v${n.current_version})`}</p></div>`).join(""):'<p class="empty">No venue notices for '+esc(q)+'.</p>';
+}
+async function refresh(){loadNotes();
+  const q=$("#lookup").value.trim().toUpperCase();
+  if(/^S\d{5}$/.test(q)){const r=await api("/reservations?student_code="+q);if(r.ok)return render(r.body);note(errText(r))}
+  const rs=await Promise.all(tracked.map(id=>api("/reservations/"+id)));
+  if(rs.some(r=>r.status===0||r.status===503))return;   // server unreachable: keep what is on screen, the banner explains
+  render(rs.filter(r=>r.ok).map(r=>r.body));
+}
+async function find(){
+  note(""); const v=$("#lookup").value.trim();
+  if(/^[0-9a-f-]{36}$/i.test(v)){const r=await api("/reservations/"+v);return r.ok?render([r.body]):note(errText(r))}
+  if(!/^S\d{5}$/i.test(v)){return note("Enter a student ID (S10001) or a full reservation ID.")}
+  $("#lookup").value=v.toUpperCase(); refresh();
+}
+$("#events").addEventListener("click",e=>{const b=e.target.closest("button[data-ev]");if(b)reserve(+b.dataset.ev)});
+$("#find").onclick=find; $("#lookup").addEventListener("keydown",e=>{if(e.key==="Enter")find()});
+(async()=>{const r=await api("/attendees");if(r.ok)$("#people").innerHTML=r.body.map(a=>`<option value="${a.student_code}">${esc(a.full_name)}</option>`).join("");
+  health();loadEvents();refresh();setInterval(health,3000);
+  setInterval(()=>{if(shown.some(x=>x.status==="PENDING")){refresh();loadEvents()}},1500);
+  setInterval(loadEvents,3000);setInterval(loadNotes,3000);})();
+</script>
+</body>
+</html>

@@ -1,0 +1,85 @@
+==============================================================================
+E6. Index evaluation on generated fictional data (separate database fanfest_scale)
+==============================================================================
+STARTING STATE:
+attendees | events | reservations 
+-----------+--------+--------------
+     20000 |    100 |       400000
+(1 row)
+(load took 7.7s)
+indexname                 
+-------------------------------------------
+ reservations_pkey
+ reservations_request_id_key
+ one_active_reservation_per_attendee_event
+ reservations_status_created
+(4 rows)
+PREDICTION: the status page's lookup 'all reservations for one student' has no index whose FIRST column is attendee_id (the partial unique index leads with event_id), so PostgreSQL must scan all 400,000 reservation rows. An index on reservations(attendee_id) should switch it to an index/bitmap scan and cut time by well over 10x.
+PROCEDURE: EXPLAIN (ANALYZE, BUFFERS) the query twice (second run = warm cache), CREATE INDEX reservations_attendee_idx, ANALYZE, EXPLAIN again twice.
+ACTUAL RESULT AND EVIDENCE:
+--- query
+SELECT r.id, r.status, e.name FROM reservations r JOIN attendees a ON a.id=r.attendee_id JOIN events e ON e.id=r.event_id WHERE a.student_code='S25000'
+--- BEFORE index
+QUERY PLAN                                                                           
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Gather  (cost=1008.46..7935.85 rows=20 width=43) (actual time=1.560..68.014 rows=20 loops=1)
+   Workers Planned: 2
+   Workers Launched: 2
+   Buffers: shared hit=4967
+   ->  Nested Loop  (cost=8.46..6933.85 rows=8 width=43) (actual time=0.984..58.118 rows=7 loops=3)
+         Buffers: shared hit=4967
+         ->  Hash Join  (cost=8.32..6932.57 rows=8 width=29) (actual time=0.962..58.032 rows=7 loops=3)
+               Hash Cond: (r.attendee_id = a.id)
+               Buffers: shared hit=4925
+               ->  Parallel Seq Scan on reservations r  (cost=0.00..6486.67 rows=166667 width=33) (actual time=0.010..34.534 rows=133333 loops=3)
+                     Buffers: shared hit=4820
+               ->  Hash  (cost=8.30..8.30 rows=1 width=4) (actual time=0.028..0.029 rows=1 loops=3)
+                     Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                     Buffers: shared hit=11
+                     ->  Index Scan using attendees_student_code_key on attendees a  (cost=0.29..8.30 rows=1 width=4) (actual time=0.021..0.021 rows=1 loops=3)
+                           Index Cond: (student_code = 'S25000'::text)
+                           Buffers: shared hit=11
+         ->  Index Scan using events_pkey on events e  (cost=0.14..0.16 rows=1 width=22) (actual time=0.006..0.006 rows=1 loops=20)
+               Index Cond: (id = r.event_id)
+               Buffers: shared hit=42
+ Planning:
+   Buffers: shared hit=327
+ Planning Time: 0.829 ms
+ Execution Time: 68.088 ms
+(24 rows)
+--- create index
+CREATE INDEX
+ANALYZE
+--- AFTER index
+QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop  (cost=5.01..92.67 rows=20 width=43) (actual time=0.073..0.172 rows=20 loops=1)
+   Buffers: shared hit=66
+   ->  Nested Loop  (cost=4.87..89.47 rows=20 width=29) (actual time=0.067..0.151 rows=20 loops=1)
+         Buffers: shared hit=26
+         ->  Index Scan using attendees_student_code_key on attendees a  (cost=0.29..8.30 rows=1 width=4) (actual time=0.013..0.014 rows=1 loops=1)
+               Index Cond: (student_code = 'S25000'::text)
+               Buffers: shared hit=3
+         ->  Bitmap Heap Scan on reservations r  (cost=4.58..80.96 rows=20 width=33) (actual time=0.050..0.131 rows=20 loops=1)
+               Recheck Cond: (a.id = attendee_id)
+               Heap Blocks: exact=20
+               Buffers: shared hit=23
+               ->  Bitmap Index Scan on reservations_attendee_idx  (cost=0.00..4.57 rows=20 width=0) (actual time=0.013..0.013 rows=20 loops=1)
+                     Index Cond: (attendee_id = a.id)
+                     Buffers: shared hit=3
+   ->  Index Scan using events_pkey on events e  (cost=0.14..0.16 rows=1 width=22) (actual time=0.001..0.001 rows=1 loops=20)
+         Index Cond: (id = r.event_id)
+         Buffers: shared hit=40
+ Planning:
+   Buffers: shared hit=347
+ Planning Time: 0.741 ms
+ Execution Time: 0.224 ms
+(21 rows)
+RESULT: execution time 68.09 ms -> 0.22 ms (304.0x)
+--- sizes
+table_size | new_index_size 
+------------+----------------
+ 38 MB      | 3056 kB
+(1 row)
+PASS index used after creation
+PASS faster after index

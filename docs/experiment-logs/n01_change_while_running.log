@@ -1,0 +1,93 @@
+==============================================================================
+N01. Change the venue while the notification process is running
+==============================================================================
+STARTING STATE:
+student_code |  status   |   reason   
+--------------+-----------+------------
+ S10001       | CONFIRMED | 
+ S10002       | CONFIRMED | 
+ S10003       | CONFIRMED | 
+ S10004       | CONFIRMED | 
+ S10005       | CONFIRMED | 
+ S10006       | CONFIRMED | 
+ S10007       | CONFIRMED | 
+ S10008       | CONFIRMED | 
+ S10009       | REJECTED  | EVENT_FULL
+ S10010       | PENDING   | 
+(10 rows)
+id |          venue          | venue_version 
+----+-------------------------+---------------
+  2 | Student Center Room 101 |             0
+(1 row)
+venue_changes | tasks | delivery_rows 
+---------------+-------+---------------
+             0 |     0 |             0
+(1 row)
+Redis stream length venue_notifications: 0
+PREDICTION: API answers 202 in well under a second while deliveries are still running; Miami venue becomes 'Student Center Room 204' (v1); exactly 8 tasks (S10001-S10008) and 8 SUCCESS delivery rows, one each; S10009 (REJECTED), S10010 (PENDING) and S10011 (no reservation) receive nothing.
+PROCEDURE: notifier running (simulated 400 ms per delivery); POST /api/organizer/events/2/venue {new_venue:'Student Center Room 204'}; read /api/events immediately; poll until 8 DELIVERED; query tables.
+ACTUAL RESULT AND EVIDENCE:
+HTTP 202 in 9 ms -> {"change_id": "024b89e8-0693-49f6-b725-d28d1f990379", "event_id": 2, "version": 1, "previous_venue": "Student Center Room 101", "new_venue": "Student Center Room 204", "recipient_count": 8, "published_to_queue": 8, "unpublished_recoverable": 0, "duplicate": false, "message": "Venue change recorded. Notifications are delivered in the background."}
+PASS organizer request returned 202
+tasks still PENDING right after the response: 8
+PASS response did not wait for deliveries (tasks still pending when it returned)
+PASS client API shows the new venue immediately
+GET /api/events -> Miami venue/version: ('Student Center Room 204', 1)
+PASS all 8 delivered
+--- change + task + delivery evidence
+change_id               | version |     previous_venue      |        new_venue        | recipient_count 
+--------------------------------------+---------+-------------------------+-------------------------+-----------------
+ 024b89e8-0693-49f6-b725-d28d1f990379 |       1 | Student Center Room 101 | Student Center Room 204 |               8
+(1 row)
+status   | count 
+-----------+-------
+ DELIVERED |     8
+(1 row)
+student_code |  status   | attempts | duplicate_skips | v | outcome | latest 
+--------------+-----------+----------+-----------------+---+---------+--------
+ S10001       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10002       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10003       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10004       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10005       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10006       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10007       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+ S10008       | DELIVERED |        1 |               0 | 1 | SUCCESS | t
+(8 rows)
+--- state after
+student_code |  status   |   reason   
+--------------+-----------+------------
+ S10001       | CONFIRMED | 
+ S10002       | CONFIRMED | 
+ S10003       | CONFIRMED | 
+ S10004       | CONFIRMED | 
+ S10005       | CONFIRMED | 
+ S10006       | CONFIRMED | 
+ S10007       | CONFIRMED | 
+ S10008       | CONFIRMED | 
+ S10009       | REJECTED  | EVENT_FULL
+ S10010       | PENDING   | 
+(10 rows)
+id |          venue          | venue_version 
+----+-------------------------+---------------
+  2 | Student Center Room 204 |             1
+(1 row)
+venue_changes | tasks | delivery_rows 
+---------------+-------+---------------
+             1 |     8 |             8
+(1 row)
+Redis stream length venue_notifications: 8
+recipient set == confirmed set at acceptance: True; SUCCESS rows=8; distinct attendees=8
+PASS recipient set equals the confirmed set
+PASS 8 SUCCESS rows for 8 distinct attendees
+PASS rejected / pending / unreserved attendees excluded
+--- notifier log
+n0| 2026-12-10 22:25:48,550 notifier task_id=4f86ea05-97e9-470f-a101-19ff8e140a0e change_id=024b89e8-0693-49f6-b725-d28d1f990379 attendee_id=1 v1 msg=1796941548145-0 result=delivered
+n0| 2026-12-10 22:25:48,953 notifier task_id=2b39686d-9d6c-46e6-b259-a8bed1b96646 change_id=024b89e8-0693-49f6-b725-d28d1f990379 attendee_id=2 v1 msg=1796941548147-0 result=delivered
+n0| 2026-12-10 22:25:49,355 notifier task_id=70e30c94-5e6a-45a7-a17c-8d1880ae8924 change_id=024b89e8-0693-49f6-b725-d28d1f990379 attendee_id=3 v1 msg=1796941548147-1 result=delivered
+n0| 2026-12-10 22:25:49,758 notifier task_id=f6c5d4fc-8c8b-4391-bd8f-3b2816bfe734 change_id=024b89e8-0693-49f6-b725-d28d1f990379 attendee_id=4 v1 msg=1796941548148-0 result=delivered
+n0| 2026-12-10 22:25:50,161 notifier task_id=b2dfbe0c-ee11-4217-bce0-46cf0c6188ec change_id=024b89e8-0693-49f6-b725-d28d1f990379 attendee_id=5 v1 msg=1796941548148-1 result=delivered
+n0| 2026-12-10 22:25:50,564 notifier task_id=8601fda0-55bb-412a-812e-8b26833ab5c4 change_id=024b89e8-0693-49f6-b725-d28d1f990379 attendee_id=6 v1 msg=1796941548148-2 result=delivered
+n0| 2026-12-10 22:25:50,966 notifier task_id=1c6da877-4b23-45d2-b297-820404c6d609 change_id=024b89e8-0693-49f6-b725-d28d1f990379 attendee_id=7 v1 msg=1796941548149-0 result=delivered
+n0| 2026-12-10 22:25:51,370 notifier task_id=ee3d600a-16a2-4727-a19f-c91965191936 change_id=024b89e8-0693-49f6-b725-d28d1f990379 attendee_id=8 v1 msg=1796941548149-1 result=delivered
+

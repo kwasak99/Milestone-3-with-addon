@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fanfest
+      POSTGRES_PASSWORD: fanfest_dev_only
+      POSTGRES_DB: fanfest
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro   # schema + seed run on FIRST start of an empty volume
+      - ./db/experiments:/experiments:ro           # SQL used by scripts/experiments.py
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fanfest -d fanfest"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:                      # process #1: validates requests, writes PENDING row, enqueues
+    build: ./api
+    environment: &env
+      DATABASE_URL: postgresql://fanfest:fanfest_dev_only@postgres:5432/fanfest
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+
+  worker:                   # process #2: consumes the stream, decides CONFIRMED / REJECTED
+    build: ./worker
+    environment:
+      <<: *env
+      FAULT_RATE: "${FAULT_RATE:-0}"             # test hook: probability of failing before COMMIT
+      CRASH_BEFORE_ACK: "${CRASH_BEFORE_ACK:-0}" # test hook: die once after COMMIT, before XACK
+      CLAIM_IDLE_MS: "${CLAIM_IDLE_MS:-15000}"   # redelivery delay for unacknowledged messages
+      PRUNE_IDLE_MS: "${PRUNE_IDLE_MS:-60000}"   # remove dead consumer records after this idle time (0 = off)
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+
+  notifier:                 # process #3: delivers venue-change notifications (simulated) from its own Redis stream
+    build: ./notifier
+    environment:
+      <<: *env
+      CRASH_BEFORE_ACK: "${NOTIFIER_CRASH_BEFORE_ACK:-0}"   # test hook: die once after recording a delivery, before XACK
+      FAIL_CODES: "${NOTIFIER_FAIL_CODES:-}"                # test hook: comma list of student codes whose delivery fails
+      CLAIM_IDLE_MS: "${NOTIFIER_CLAIM_IDLE_MS:-10000}"
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:

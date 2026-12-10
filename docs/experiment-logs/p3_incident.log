@@ -1,0 +1,79 @@
+==============================================================================
+P3. Incident: Ric Flair processing interruption (processor stops after PostgreSQL commit, before the Redis acknowledgment)
+==============================================================================
+STARTING STATE:
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               1 |         9 |              1 |       0 |        0
+(1 row)
+PREDICTION: No seat is double-counted and the client can read the result (the commit is the boundary). Investigation target: what the interruption leaves behind in Redis after repeated crashes/restarts. Expect one dead consumer record per crash when pruning is off (original behavior), and none when pruning is on (corrected).
+PROCEDURE: arm a one-shot crash between COMMIT and XACK; submit a request; capture evidence from every component; repeat the client request; restart the processor; build a timeline; repeat 3 crash cycles with PRUNE_IDLE_MS=0 (original) and PRUNE_IDLE_MS=5000 (corrected).
+ACTUAL RESULT AND EVIDENCE:
+
+##### ORIGINAL behavior: PRUNE_IDLE_MS=0
+--- 1. CLIENT view right after the crash (message still unacknowledged)
+GET /api/reservations/<id> -> status=CONFIRMED
+--- 2. CLIENT repeats the request with a NEW request_id
+HTTP 200 status=CONFIRMED duplicate=True same reservation id=True
+--- 3. REDIS pending-entries list (XPENDING): message delivered but never acknowledged
+1
+1796844321666-0
+1796844321666-0
+vm-566
+1
+--- 4. POSTGRES: seat already committed
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               1 |         9 |              1 |       0 |        0
+(1 row)
+--- 5. Request timeline (one request_id across API, Redis, PostgreSQL, worker)
++     0 ms  PGSQL   row INSERTED status=PENDING
++     7 ms  API     request_id=<req> received student=S10011 event=5 -> reservation_id=<res> status=PENDING
++     7 ms  REDIS   stream entry created (XADD) msg=1796844321666-0
++     8 ms  API     request_id=<req> reservation_id=<res> stored=PENDING enqueued duplicate=False
++     8 ms  PGSQL   row COMMITTED status=CONFIRMED (updated_at)
++    15 ms  WORKER  request_id=<req> reservation_id=<res> msg=1796844321666-0 decision=CONFIRMED
++    16 ms  WORKER  TEST HOOK: simulating crash after COMMIT and before XACK
++    30 ms  API     request_id=22e8a10b-2678-4187-8d70-202ae36616e4 received student=S10011 event=5 -> reservation_id=<res> status=CONFIRMED
++  1221 ms  WORKER  request_id=<req> reservation_id=<res> msg=1796844321666-0 decision=skipped
+PASS [ORIGINAL behavior] no seat counted twice: confirmed_count == confirmed rows == 3
+PASS [ORIGINAL behavior] pending entries list empty
+[ORIGINAL behavior] registered consumers after 3 crash/restart cycles: 6
+
+##### CORRECTED behavior: PRUNE_IDLE_MS=5000
+--- 1. CLIENT view right after the crash (message still unacknowledged)
+GET /api/reservations/<id> -> status=CONFIRMED
+--- 2. CLIENT repeats the request with a NEW request_id
+HTTP 200 status=CONFIRMED duplicate=True same reservation id=True
+--- 3. REDIS pending-entries list (XPENDING): message delivered but never acknowledged
+1
+1796844347484-0
+1796844347484-0
+vm-605
+1
+--- 4. POSTGRES: seat already committed
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  5 |       10 |               1 |         9 |              1 |       0 |        0
+(1 row)
+--- 5. Request timeline (one request_id across API, Redis, PostgreSQL, worker)
++     0 ms  PGSQL   row INSERTED status=PENDING
++     2 ms  API     request_id=<req> received student=S10011 event=5 -> reservation_id=<res> status=PENDING
++     2 ms  REDIS   stream entry created (XADD) msg=1796844347484-0
++     3 ms  API     request_id=<req> reservation_id=<res> stored=PENDING enqueued duplicate=False
++     4 ms  PGSQL   row COMMITTED status=CONFIRMED (updated_at)
++    12 ms  WORKER  TEST HOOK: simulating crash after COMMIT and before XACK
++    12 ms  WORKER  request_id=<req> reservation_id=<res> msg=1796844347484-0 decision=CONFIRMED
++    26 ms  API     request_id=4eb37679-5fe8-4e6f-ab60-d9ce84035918 received student=S10011 event=5 -> reservation_id=<res> status=CONFIRMED
++  1281 ms  WORKER  request_id=<req> reservation_id=<res> msg=1796844347484-0 decision=skipped
+PASS [CORRECTED behavior] no seat counted twice: confirmed_count == confirmed rows == 3
+PASS [CORRECTED behavior] pending entries list empty
+[CORRECTED behavior] registered consumers after 3 crash/restart cycles: 1
+--- worker log: pruning in action
+w0| 2026-12-09 19:25:54,312 worker pruned dead consumer vm-605 (idle 6828 ms)
+w0| 2026-12-09 19:25:54,312 worker pruned dead consumer vm-612 (idle 5551 ms)
+w0| 2026-12-09 19:26:01,341 worker pruned dead consumer vm-617 (idle 6711 ms)
+w0| 2026-12-09 19:26:01,341 worker pruned dead consumer vm-621 (idle 5471 ms)
+w0| 2026-12-09 19:26:14,993 worker pruned dead consumer vm-624 (idle 13329 ms)
+PASS original leaves dead consumer records (3 crashes -> 6 registered)
+PASS corrected leaves only the live worker (1 registered)

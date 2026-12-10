@@ -1,0 +1,48 @@
+==============================================================================
+E1. Concurrency control: 24 overlapping requests, 5 seats, 2 competing workers
+==============================================================================
+STARTING STATE:
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  4 |        5 |               0 |         5 |              0 |       0 |        0
+(1 row)
+PREDICTION: exactly 5 CONFIRMED, 19 REJECTED (EVENT_FULL), confirmed_count 5, remaining 0, no 500s.
+PROCEDURE: reset test event 4 (capacity 5); start 2 workers; fire 24 simultaneous POSTs, one per distinct attendee S10001..S10024; wait until nothing is pending.
+ACTUAL RESULT AND EVIDENCE:
+--- HTTP responses from the API
+{202: 24}
+PASS all 24 requests answered 202 PENDING (none lost, none 5xx)
+PASS all settled
+--- final state of event 4
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  4 |        5 |               5 |         0 |              5 |       0 |       19
+(1 row)
+--- request outcomes
+status   |   reason   | count 
+-----------+------------+-------
+ CONFIRMED | -          |     5
+ REJECTED  | EVENT_FULL |    19
+(2 rows)
+--- who got the seats (decision order)
+student_code |  status   
+--------------+-----------
+ S10013       | CONFIRMED
+ S10001       | CONFIRMED
+ S10002       | CONFIRMED
+ S10014       | CONFIRMED
+ S10005       | CONFIRMED
+(5 rows)
+--- decisions logged per worker process (shows both workers competed)
+w0: 12
+w1: 12
+PASS confirmed_count == capacity == 5
+PASS exactly 19 rejected EVENT_FULL
+--- backstop: try to break the invariant directly in SQL (what a buggy worker would do)
+ERROR:  new row for relation "events" violates check constraint "confirmed_within_capacity"
+DETAIL:  Failing row contains (4, TEST FIXTURE: Concurrency Lab (capacity 5), Test Lab, 5, 6, t).
+id | capacity | confirmed_count | remaining | confirmed_rows | pending | rejected 
+----+----------+-----------------+-----------+----------------+---------+----------
+  4 |        5 |               5 |         0 |              5 |       0 |       19
+(1 row)
+PASS database CHECK rejected the oversell; state unchanged
